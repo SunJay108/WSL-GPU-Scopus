@@ -165,6 +165,8 @@
   "export.whyIngest": "Export is possible when the ingest has finished.",
   "export.whyOld": "This index was built by an older version; initialize it again first.",
   "export.whyNone": "There is no index to export yet.",
+  "export.whyMismatch": "The index details do not match the live index (an ingest failed while publishing). "
+    + "Repair them with: docker exec -it embed-service python ingest.py --repair-meta",
   "export.done": "✅ Bundle {bundle} written in {elapsed}. Copy it to the search PC.",
   "export.failed": "❌ Export failed: {error}.",
   "export.none": "No export bundles yet.",

@@ -128,6 +128,11 @@ def export_bundle(report, username=""):
                        if a.alias_name == QDRANT_COLLECTION), None)
     if collection is None:
         raise RuntimeError("The index collection was not found in Qdrant.")
+    if meta.get("collection") and meta["collection"] != collection:
+        raise RuntimeError(
+            f"index_meta.json describes '{meta['collection']}', but the live index is '{collection}' "
+            "(an ingest failed while publishing). Repair it first: "
+            "docker exec -it embed-service python ingest.py --repair-meta")
     _wait_until_indexed(client, collection, report)
     points = client.get_collection(collection).points_count
 

@@ -547,6 +547,7 @@
     let reason = "";
     if (running) reason = "";
     else if (state.jobState === "running") reason = t("export.whyIngest");
+    else if (idx.meta_mismatch) reason = t("export.whyMismatch");
     else if (!idx.exportable) reason = t(idx.collection ? "export.whyOld" : "export.whyNone");
     $("export-btn").disabled = running || !!reason;
     $("export-btn").textContent = t(running ? "export.running" : "export.button");

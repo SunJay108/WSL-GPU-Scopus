@@ -198,4 +198,15 @@ An SSD speeds up staging the MySQL tables, Qdrant and the export.
   with it; the job continues after waking). On the embedding PC set
   *Settings › System › Power › Sleep* to *Never* when plugged in, or run
   `powercfg /change standby-timeout-ac 0` (as administrator).
+- **"Initialize index" of a large table failed at *Publish index* with `timed out`**
+  (versions before 25 Dec 2026) – the new index was already switched on, but deleting
+  the previous one (millions of points on a hard disk) took longer than
+  `QDRANT_TIMEOUT`, and the run then failed without writing `index_meta.json`. Now
+  the previous index is deleted after the switch, waiting up to an hour; if even that
+  is too short, the run still completes and the next ingest deletes it. After such a
+  failure with the old version, check Qdrant (`curl -s localhost:6343/aliases` and
+  `curl -s localhost:6343/collections`): if the alias `papers` points to the new
+  collection, run `docker exec -it embed-service python ingest.py --repair-meta`,
+  which describes it from the failed run's counters and log (no embedding again).
+  If the alias or its collection is gone, run *Initialize index* again.
 - Logs: `docker logs -f embed-service`.
