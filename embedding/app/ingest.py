@@ -3,6 +3,8 @@ Command-line ingest (the web UI of the embedding service does the same).
 
     python ingest.py /import/mysql                     # Add to index (default)
     python ingest.py /import/mysql --mode replace      # Initialize index
+    python ingest.py --repair-meta                     # describe the live index after a run
+                                                       # that failed while publishing
 """
 
 import argparse
@@ -22,7 +24,19 @@ def main():
                              "replace = delete the current index and build a new one")
     parser.add_argument("--tables", nargs="*", help="only these table names (default: all)")
     parser.add_argument("--no-ris", action="store_true", help="ignore .ris files in the folder")
+    parser.add_argument("--repair-meta", action="store_true",
+                        help="write index_meta.json for the live index after an 'Initialize index' run that "
+                             "failed while publishing (switched the index but did not describe it)")
     args = parser.parse_args()
+
+    if args.repair_meta:
+        from embedding_service.repair import repair_index_meta
+        try:
+            repair_index_meta()
+        except IngestError as exc:
+            print(f"❌ {exc}")
+            return 1
+        return 0
 
     try:
         summary = run_ingest(

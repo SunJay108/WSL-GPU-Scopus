@@ -164,6 +164,8 @@
   "export.whyIngest": "入库完成后才能导出。",
   "export.whyOld": "此索引由旧版本构建；请先重新初始化。",
   "export.whyNone": "还没有可导出的索引。",
+  "export.whyMismatch": "索引信息与当前使用的索引不一致（入库在发布时失败）。"
+    + "请运行以下命令修复：docker exec -it embed-service python ingest.py --repair-meta",
   "export.done": "✅ 数据包 {bundle} 已写入（用时 {elapsed}）。请将其复制到搜索电脑。",
   "export.failed": "❌ 导出失败：{error}。",
   "export.none": "还没有导出包。",

@@ -201,6 +201,11 @@ def _index_info():
         info["collection"] = live
         if live:
             info["points"] = client.get_collection(live).points_count
+            # index_meta.json of another collection (a run failed while publishing):
+            # an export would describe the wrong index.
+            if meta and meta.get("collection") and meta["collection"] != live:
+                info["exportable"] = False
+                info["meta_mismatch"] = True
         else:
             info["exportable"] = False
     except Exception as exc:

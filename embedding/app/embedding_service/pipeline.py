@@ -12,6 +12,10 @@ Modes:
   replace  ("Initialize index") builds a brand-new collection and switches
            the `QDRANT_COLLECTION` alias to it only when everything
            succeeded, so a failed run leaves the current index unchanged.
+           Once the alias points to it, the new collection is the index:
+           deleting the previous one afterwards (many minutes for a large
+           collection on a hard disk) cannot fail the run, and a failure
+           never discards the live collection.
 
 Qdrant builds the vector index (HNSW) while papers are uploaded.  (Building
 it only at the end is slower here: the points then pile up in Qdrant's
@@ -121,6 +125,7 @@ def run_ingest(folder, tables=None, include_ris=True, mode="append",
     staging = None
     new_collection = None
     appended = False
+    switched = False      # the alias points to new_collection: it is the live index
     published = False
     client = None
     target = None
@@ -190,8 +195,9 @@ def run_ingest(folder, tables=None, include_ris=True, mode="append",
         indexer = None
         try:
             dim = len(embedding.embed_passages(model, ["dimension probe"])[0])
+            # Collections of earlier runs that could not be deleted in time.
+            drop_orphan_collections(client, live_collection, rep)
             if mode == "replace":
-                drop_orphan_collections(client, live_collection, rep)
                 new_collection = f"{QDRANT_COLLECTION}_{version}"
                 paper_index.create_collection(client, new_collection, dim)
                 target = new_collection
@@ -236,6 +242,7 @@ def run_ingest(folder, tables=None, include_ris=True, mode="append",
         rep.begin("publish", detail="Switching to the new index")
         if mode == "replace":
             with_qdrant_retry(lambda: publish_collection(client, target, rep), rep)
+            switched = True
 
         added_at = time.strftime("%Y-%m-%d %H:%M:%S")
         sources = [{"name": name, "papers": n, "added_at": added_at} for name, n in stats["sources"].items()]
@@ -263,6 +270,9 @@ def run_ingest(folder, tables=None, include_ris=True, mode="append",
         }
         write_index_meta(meta)
         published = True
+        if mode == "replace":
+            # After the switch and index_meta.json: a slow delete only keeps disk space in use.
+            drop_old_collections(target, live_collection, rep)
         rep.finish("publish", detail=f"Index {version} is live")
 
         summary = {
@@ -288,7 +298,7 @@ def run_ingest(folder, tables=None, include_ris=True, mode="append",
         if staging is not None:
             staging.drop()
         if not published:
-            _rollback(client, new_collection, target if appended else None, version, rep)
+            _rollback(client, None if switched else new_collection, target if appended else None, version, rep)
 
 
 # =====================================================
@@ -594,11 +604,30 @@ def with_qdrant_retry(fn, rep, timeout=180):
             time.sleep(3)
 
 
+# Qdrant answers a collection delete only when the collection's files are
+# gone: for millions of points on a hard disk that took longer than
+# QDRANT_TIMEOUT (300 s) and failed a finished run.  Deletes wait up to this.
+DELETE_TIMEOUT = 3600
+
+
+def _delete_client():
+    from qdrant_client import QdrantClient
+    return QdrantClient(url=QDRANT_URL, timeout=DELETE_TIMEOUT)
+
+
+def _delete_collection(name, rep):
+    rep.log(f"Deleting collection '{name}' (a large one takes several minutes on a hard disk)...")
+    _delete_client().delete_collection(name, timeout=DELETE_TIMEOUT)
+
+
 def publish_collection(client, new_name, rep):
+    """Point the alias at `new_name` (one atomic change).  Safe to repeat."""
     models = _models()
     aliases = {a.alias_name: a.collection_name for a in client.get_aliases().aliases}
     operations = []
     old = aliases.get(QDRANT_COLLECTION)
+    if old == new_name:
+        return                                  # done by an attempt that timed out
 
     if old:
         operations.append(models.DeleteAliasOperation(
@@ -606,27 +635,43 @@ def publish_collection(client, new_name, rep):
     elif client.collection_exists(QDRANT_COLLECTION):
         # A real collection holds the alias name (index built by the old ingest.py).
         rep.log(f"Removing legacy collection '{QDRANT_COLLECTION}'")
-        client.delete_collection(QDRANT_COLLECTION)
+        _delete_collection(QDRANT_COLLECTION, rep)
 
     operations.append(models.CreateAliasOperation(
         create_alias=models.CreateAlias(collection_name=new_name, alias_name=QDRANT_COLLECTION)))
     client.update_collection_aliases(change_aliases_operations=operations)
     rep.log(f"Alias '{QDRANT_COLLECTION}' now points to '{new_name}'")
 
-    # Drop the previous index and leftovers of cancelled/failed runs.
-    for collection in client.get_collections().collections:
-        name = collection.name
-        if name != new_name and (name == old or _VERSIONED_COLLECTION.match(name)):
-            client.delete_collection(name)
-            rep.log(f"Deleted old collection '{name}'")
+
+def _drop_collections(keep, also, rep, what):
+    """
+    Delete the versioned collections other than `keep` (and `also`).  Never
+    raises: a collection that cannot be deleted now only keeps its disk
+    space; the next ingest deletes it.
+    """
+    try:
+        names = [c.name for c in _delete_client().get_collections().collections
+                 if c.name != keep and (c.name == also or _VERSIONED_COLLECTION.match(c.name))]
+    except Exception as exc:
+        rep.log(f"Could not list old collections to delete ({exc}); the next ingest deletes them.", "warning")
+        return
+    for name in names:
+        try:
+            _delete_collection(name, rep)
+            rep.log(f"Deleted {what} '{name}'")
+        except Exception as exc:
+            rep.log(f"Qdrant has not finished deleting {what} '{name}' ({str(exc) or type(exc).__name__}); "
+                    "the next ingest deletes it if it is still there.", "warning")
+
+
+def drop_old_collections(live, previous, rep):
+    """After a switch: delete the previous index and leftovers of unfinished runs."""
+    _drop_collections(live, previous, rep, "previous collection")
 
 
 def drop_orphan_collections(client, keep, rep):
-    """Delete collections left behind by runs that crashed before cleaning up."""
-    for collection in client.get_collections().collections:
-        if collection.name != keep and _VERSIONED_COLLECTION.match(collection.name):
-            client.delete_collection(collection.name)
-            rep.log(f"Deleted leftover collection '{collection.name}' from an unfinished run")
+    """Delete collections left behind by runs that crashed or could not finish deleting."""
+    _drop_collections(keep, None, rep, "leftover collection")
 
 
 def _rollback(client, new_collection, appended_to, version, rep):
@@ -636,8 +681,12 @@ def _rollback(client, new_collection, appended_to, version, rep):
     models = _models()
     try:
         if new_collection and client.collection_exists(new_collection):
-            client.delete_collection(new_collection)
-            rep.log(f"Discarded unfinished collection '{new_collection}'; the current index is unchanged.")
+            if resolve_live_collection(client) == new_collection:
+                # The alias switch went through although the call reported an error.
+                rep.log(f"Kept '{new_collection}': it is already the live index.", "warning")
+            else:
+                _delete_collection(new_collection, rep)
+                rep.log(f"Discarded unfinished collection '{new_collection}'; the current index is unchanged.")
         if appended_to:
             client.delete(collection_name=appended_to, points_selector=models.FilterSelector(
                 filter=models.Filter(must=[models.FieldCondition(
